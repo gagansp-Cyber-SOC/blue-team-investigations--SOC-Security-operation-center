@@ -1,0 +1,1758 @@
+Below is a **GitHub-ready structure** covering the major Splunk data sources, with **20+ practical hunting use cases for each**.
+
+# 🔎 Splunk Threat Hunting — Practical SOC Analyst Playbook
+
+> **Important:** The `index=` value is **environment/integration dependent**. Never assume that `windows`, `linux`, `sysmon`, `edr`, etc. are the actual index names in your Splunk deployment.
+>
+> Replace examples such as:
+>
+> - `<WINDOWS_INDEX>`
+> - `<SYSMON_INDEX>`
+> - `<LINUX_INDEX>`
+> - `<FIREWALL_INDEX>`
+> - `<DNS_INDEX>`
+> - `<PROXY_INDEX>`
+> - `<EDR_INDEX>`
+> - `<EMAIL_INDEX>`
+> - `<CLOUD_INDEX>`
+>
+> with the actual indexes used in your environment.
+
+---
+
+# 🧭 1. Threat Hunting Methodology
+
+```text
+🎯 Hunting Question
+        ↓
+📍 Identify Telemetry
+        ↓
+⚙️ Identify Available Fields
+        ↓
+🔎 Build SPL
+        ↓
+📊 Baseline Normal Activity
+        ↓
+🚨 Identify Anomalies
+        ↓
+🔗 Pivot Across Entities
+        ↓
+🧑‍💻 Investigate
+        ↓
+🛡️ Detection Candidate
+        ↓
+📋 Document / Tune / Monitor
+```
+
+### Standard SOC Pivot
+
+```text
+IP
+ ↓
+User
+ ↓
+Host
+ ↓
+Process
+ ↓
+Command Line
+ ↓
+File
+ ↓
+Network Connection
+ ↓
+DNS
+ ↓
+Authentication
+ ↓
+Related Alerts
+```
+
+---
+
+# 🪟 2. WINDOWS SECURITY EVENT HUNTING
+
+**WHERE:** Splunk Search Head  
+**DATA:** Windows Security Event Logs  
+**INDEX:** `<WINDOWS_INDEX>`
+
+## 20+ Windows Hunting Use Cases
+
+### 01. Failed Authentication
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4625
+| stats count by src_ip,user,host
+| sort -count
+```
+
+**Look for:** High-volume authentication failures.
+
+---
+
+### 02. Successful Authentication
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| stats count by user,src_ip,host
+| sort -count
+```
+
+**Look for:** Unexpected successful logins.
+
+---
+
+### 03. Brute Force
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4625
+| stats count by src_ip,user
+| where count > 10
+| sort -count
+```
+
+---
+
+### 04. Brute Force → Successful Login
+
+```spl
+index=<WINDOWS_INDEX> (EventCode=4625 OR EventCode=4624)
+| stats count(eval(EventCode=4625)) as failures
+        count(eval(EventCode=4624)) as successes
+        by src_ip,user
+| where failures > 10 AND successes > 0
+```
+
+---
+
+### 05. New User Creation
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4720
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 06. User Added to Administrator Group
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4728
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 07. User Added to Local Group
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4732
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 08. Privileged Group Membership Change
+
+```spl
+index=<WINDOWS_INDEX> (EventCode=4728 OR EventCode=4732 OR EventCode=4756)
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 09. Account Disabled
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4725
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 10. Account Enabled
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4722
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 11. Account Deleted
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4726
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 12. Password Changed
+
+```spl
+index=<WINDOWS_INDEX> (EventCode=4723 OR EventCode=4724)
+| stats count by host,user,TargetUserName
+```
+
+---
+
+### 13. Explicit Credential Usage
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4648
+| stats count by host,user,TargetUserName,ProcessName
+```
+
+**Look for:** Unexpected credential usage.
+
+---
+
+### 14. Special Privileges Assigned
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4672
+| stats count by host,user
+```
+
+---
+
+### 15. Security Audit Log Cleared
+
+```spl
+index=<WINDOWS_INDEX> EventCode=1102
+| stats count by host,user
+```
+
+🚨 **High-value investigation event.**
+
+---
+
+### 16. System Audit Log Cleared
+
+```spl
+index=<WINDOWS_INDEX> EventCode=104
+| stats count by host,user
+```
+
+---
+
+### 17. RDP Logon
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624 LogonType=10
+| stats count by src_ip,user,host
+```
+
+---
+
+### 18. Network Logon
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624 LogonType=3
+| stats count by src_ip,user,host
+```
+
+---
+
+### 19. Service Account Interactive Login
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| search user="svc-*"
+| stats count by user,host,LogonType
+```
+
+---
+
+### 20. Authentication from Unusual Source
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| stats count by user,src_ip
+| sort user,-count
+```
+
+---
+
+### 21. Multiple Users from One IP
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| stats dc(user) as unique_users values(user) as users by src_ip
+| where unique_users > 5
+```
+
+---
+
+### 22. One User Across Many Hosts
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| stats dc(host) as hosts values(host) as systems by user
+| where hosts > 5
+```
+
+---
+
+### 23. Logon Type Anomaly
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| stats count by user,LogonType
+| sort user,-count
+```
+
+---
+
+### 24. Authentication Outside Normal Hours
+
+```spl
+index=<WINDOWS_INDEX> EventCode=4624
+| eval hour=strftime(_time,"%H")
+| where hour < 6 OR hour > 22
+| stats count by user,host,src_ip
+```
+
+---
+
+# 🧬 3. SYSMON THREAT HUNTING
+
+**WHERE:** Splunk Search Head  
+**DATA:** Sysmon  
+**INDEX:** `<SYSMON_INDEX>`
+
+## 20+ Sysmon Use Cases
+
+### 01. Process Creation
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| stats count by host,user,Image,ParentImage
+```
+
+---
+
+### 02. PowerShell Execution
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+("powershell.exe" OR "pwsh.exe")
+| stats count by host,user,ParentImage,CommandLine
+```
+
+---
+
+### 03. Encoded PowerShell
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search CommandLine="*-enc*" OR CommandLine="*-encodedcommand*"
+| table _time,host,user,ParentImage,CommandLine
+```
+
+---
+
+### 04. PowerShell Download Activity
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*powershell.exe"
+| search CommandLine="*Download*" OR CommandLine="*Invoke-WebRequest*" OR CommandLine="*WebClient*"
+```
+
+---
+
+### 05. CMD Spawned by Office
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search ParentImage="*WINWORD.EXE" OR ParentImage="*EXCEL.EXE" OR ParentImage="*OUTLOOK.EXE"
+| search Image="*cmd.exe"
+```
+
+---
+
+### 06. PowerShell Spawned by Office
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search ParentImage="*WINWORD.EXE" OR ParentImage="*EXCEL.EXE"
+| search Image="*powershell.exe"
+```
+
+---
+
+### 07. Suspicious Parent-Child Relationship
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| stats count by ParentImage,Image
+| sort -count
+```
+
+---
+
+### 08. Rundll32 Execution
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*rundll32.exe"
+| table _time,host,user,CommandLine
+```
+
+---
+
+### 09. Regsvr32 Execution
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*regsvr32.exe"
+| table _time,host,user,CommandLine
+```
+
+---
+
+### 10. Mshta Execution
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*mshta.exe"
+| table _time,host,user,CommandLine
+```
+
+---
+
+### 11. WMI Execution
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*wmic.exe" OR CommandLine="*wmic*"
+```
+
+---
+
+### 12. Certutil Usage
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*certutil.exe"
+| table _time,host,user,CommandLine
+```
+
+---
+
+### 13. Bitsadmin Usage
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*bitsadmin.exe"
+```
+
+---
+
+### 14. Suspicious Temp Execution
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*\\Temp\\*" OR Image="*\\AppData\\Local\\Temp\\*"
+```
+
+---
+
+### 15. Executable from Downloads
+
+```spl
+index=<SYSMON_INDEX> EventCode=1
+| search Image="*\\Downloads\\*"
+```
+
+---
+
+### 16. Network Connection
+
+```spl
+index=<SYSMON_INDEX> EventCode=3
+| stats count by host,user,Image,destinationIp,destinationPort
+```
+
+---
+
+### 17. Suspicious External Connection
+
+```spl
+index=<SYSMON_INDEX> EventCode=3
+| search NOT destinationIp="10.*"
+| stats count by host,Image,destinationIp,destinationPort
+```
+
+---
+
+### 18. DNS Query Hunting
+
+```spl
+index=<SYSMON_INDEX> EventCode=22
+| stats count by host,user,QueryName
+| sort -count
+```
+
+---
+
+### 19. Rare DNS Domains
+
+```spl
+index=<SYSMON_INDEX> EventCode=22
+| stats dc(host) as hosts count by QueryName
+| sort hosts,count
+```
+
+---
+
+### 20. File Creation
+
+```spl
+index=<SYSMON_INDEX> EventCode=11
+| stats count by host,user,TargetFilename
+```
+
+---
+
+### 21. Registry Modification
+
+```spl
+index=<SYSMON_INDEX> EventCode=13
+| stats count by host,user,TargetObject
+```
+
+---
+
+### 22. Process Injection Indicators
+
+```spl
+index=<SYSMON_INDEX> EventCode=8
+| stats count by host,SourceImage,TargetImage
+```
+
+---
+
+# 🐧 4. LINUX THREAT HUNTING
+
+**WHERE:** Splunk Search Head  
+**DATA:** `/var/log/auth.log`, `/var/log/secure`, system logs  
+**INDEX:** `<LINUX_INDEX>`
+
+## 20+ Linux Use Cases
+
+### 01. SSH Failed Login
+
+```spl
+index=<LINUX_INDEX> "Failed password"
+| stats count by src_ip,user,host
+| sort -count
+```
+
+### 02. SSH Successful Login
+
+```spl
+index=<LINUX_INDEX> "Accepted password"
+| stats count by src_ip,user,host
+```
+
+### 03. Brute Force
+
+```spl
+index=<LINUX_INDEX> "Failed password"
+| stats count by src_ip
+| where count > 10
+```
+
+### 04. Failure → Success
+
+```spl
+index=<LINUX_INDEX> ("Failed password" OR "Accepted password")
+| stats count(eval(searchmatch("Failed password"))) as failures
+        count(eval(searchmatch("Accepted password"))) as successes
+        by src_ip,user
+| where failures > 5 AND successes > 0
+```
+
+### 05. Root Login
+
+```spl
+index=<LINUX_INDEX> ("Accepted password" OR "session opened")
+| search user="root"
+```
+
+### 06. Sudo Usage
+
+```spl
+index=<LINUX_INDEX> sudo
+| stats count by user,host,command
+```
+
+### 07. Failed Sudo
+
+```spl
+index=<LINUX_INDEX> sudo
+| search "incorrect password" OR "authentication failure"
+```
+
+### 08. New User
+
+```spl
+index=<LINUX_INDEX> ("useradd" OR "new user")
+| stats count by host,user
+```
+
+### 09. User Added to Sudo Group
+
+```spl
+index=<LINUX_INDEX>
+("usermod" OR "groupadd" OR "gpasswd")
+| stats count by host,user
+```
+
+### 10. Cron Modification
+
+```spl
+index=<LINUX_INDEX>
+("cron" OR "crontab")
+| stats count by host,user
+```
+
+### 11. SSH Configuration Change
+
+```spl
+index=<LINUX_INDEX>
+"sshd_config"
+| stats count by host,user
+```
+
+### 12. SSH Key Modification
+
+```spl
+index=<LINUX_INDEX>
+".ssh/authorized_keys"
+| stats count by host,user
+```
+
+### 13. Suspicious Shell
+
+```spl
+index=<LINUX_INDEX>
+("bash" OR "sh" OR "zsh")
+| stats count by host,user
+```
+
+### 14. Privilege Escalation
+
+```spl
+index=<LINUX_INDEX>
+("sudo" OR "su")
+| stats count by user,host
+```
+
+### 15. Package Installation
+
+```spl
+index=<LINUX_INDEX>
+("apt install" OR "yum install" OR "dnf install")
+| stats count by host,user
+```
+
+### 16. New Service
+
+```spl
+index=<LINUX_INDEX>
+("systemctl enable" OR "systemctl start")
+| stats count by host,user
+```
+
+### 17. Service Stop
+
+```spl
+index=<LINUX_INDEX>
+"systemctl stop"
+| stats count by host,user
+```
+
+### 18. Suspicious Downloads
+
+```spl
+index=<LINUX_INDEX>
+("wget" OR "curl")
+| stats count by host,user
+```
+
+### 19. External SSH Source
+
+```spl
+index=<LINUX_INDEX> "Accepted"
+| stats count by src_ip,user,host
+```
+
+### 20. Authentication Outside Working Hours
+
+```spl
+index=<LINUX_INDEX> "Accepted"
+| eval hour=strftime(_time,"%H")
+| where hour < 6 OR hour > 22
+| stats count by user,host,src_ip
+```
+
+### 21. Multiple Users from Same IP
+
+```spl
+index=<LINUX_INDEX> "Accepted"
+| stats dc(user) as users values(user) as usernames by src_ip
+| where users > 3
+```
+
+---
+
+# 🔥 5. FIREWALL / NETWORK SECURITY
+
+**WHERE:** Splunk Search Head  
+**DATA:** FortiGate / Palo Alto / SonicWall / firewall syslog  
+**INDEX:** `<FIREWALL_INDEX>`
+
+## 20+ Network Hunting Use Cases
+
+### 01. Top Source IPs
+
+```spl
+index=<FIREWALL_INDEX>
+| stats count by src_ip
+| sort -count
+```
+
+### 02. Top Destination IPs
+
+```spl
+index=<FIREWALL_INDEX>
+| stats count by dest_ip
+| sort -count
+```
+
+### 03. Denied Connections
+
+```spl
+index=<FIREWALL_INDEX> action=deny
+| stats count by src_ip,dest_ip,dest_port
+```
+
+### 04. Allowed Connections
+
+```spl
+index=<FIREWALL_INDEX> action=allow
+| stats count by src_ip,dest_ip,dest_port
+```
+
+### 05. Port Scanning
+
+```spl
+index=<FIREWALL_INDEX>
+| stats dc(dest_port) as ports values(dest_port) as port_list by src_ip
+| where ports > 20
+```
+
+### 06. Host Scanning
+
+```spl
+index=<FIREWALL_INDEX>
+| stats dc(dest_ip) as destinations by src_ip
+| where destinations > 20
+```
+
+### 07. SSH Internet Exposure
+
+```spl
+index=<FIREWALL_INDEX> dest_port=22
+| stats count by src_ip,dest_ip
+```
+
+### 08. RDP Exposure
+
+```spl
+index=<FIREWALL_INDEX> dest_port=3389
+| stats count by src_ip,dest_ip
+```
+
+### 09. Telnet Exposure
+
+```spl
+index=<FIREWALL_INDEX> dest_port=23
+| stats count by src_ip,dest_ip
+```
+
+### 10. Repeated Denied Traffic
+
+```spl
+index=<FIREWALL_INDEX> action=deny
+| stats count by src_ip
+| where count > 100
+```
+
+### 11. Unusual Outbound Port
+
+```spl
+index=<FIREWALL_INDEX> direction=outbound
+| stats count by dest_port
+| sort -count
+```
+
+### 12. Large Outbound Traffic
+
+```spl
+index=<FIREWALL_INDEX>
+| stats sum(bytes_out) as outbound_bytes by src_ip
+| sort -outbound_bytes
+```
+
+### 13. Large Inbound Traffic
+
+```spl
+index=<FIREWALL_INDEX>
+| stats sum(bytes_in) as inbound_bytes by src_ip
+| sort -inbound_bytes
+```
+
+### 14. External Administrative Access
+
+```spl
+index=<FIREWALL_INDEX>
+(dest_port=22 OR dest_port=443 OR dest_port=3389)
+| stats count by src_ip,dest_ip,dest_port
+```
+
+### 15. Geo Anomaly
+
+```spl
+index=<FIREWALL_INDEX>
+| stats count by src_country,src_ip
+| sort -count
+```
+
+### 16. Single IP → Many Ports
+
+```spl
+index=<FIREWALL_INDEX>
+| stats dc(dest_port) as ports by src_ip
+| where ports > 30
+```
+
+### 17. Single IP → Many Hosts
+
+```spl
+index=<FIREWALL_INDEX>
+| stats dc(dest_ip) as hosts by src_ip
+| where hosts > 30
+```
+
+### 18. Firewall Admin Login Failures
+
+```spl
+index=<FIREWALL_INDEX>
+("login failed" OR "authentication failed")
+| stats count by src_ip,user
+```
+
+### 19. Successful Firewall Admin Login
+
+```spl
+index=<FIREWALL_INDEX>
+("login successful" OR "authenticated")
+| stats count by src_ip,user
+```
+
+### 20. Configuration Changes
+
+```spl
+index=<FIREWALL_INDEX>
+("configuration" OR "config")
+| stats count by user,host
+```
+
+### 21. VPN Authentication Anomaly
+
+```spl
+index=<FIREWALL_INDEX>
+("VPN" OR "SSL-VPN")
+| stats count by user,src_ip
+```
+
+---
+
+# 🌐 6. DNS THREAT HUNTING
+
+**DATA:** DNS logs / Windows DNS / Infoblox / DNS security  
+**INDEX:** `<DNS_INDEX>`
+
+## 20+ DNS Use Cases
+
+### 01. Top Queried Domains
+
+```spl
+index=<DNS_INDEX>
+| stats count by query
+| sort -count
+```
+
+### 02. Rare Domains
+
+```spl
+index=<DNS_INDEX>
+| stats count by query
+| sort count
+```
+
+### 03. High DNS Volume
+
+```spl
+index=<DNS_INDEX>
+| stats count by src_ip
+| sort -count
+```
+
+### 04. Long DNS Queries
+
+```spl
+index=<DNS_INDEX>
+| eval query_length=len(query)
+| where query_length > 50
+| table _time,src_ip,query,query_length
+```
+
+### 05. Suspicious TLDs
+
+```spl
+index=<DNS_INDEX>
+| search query="*.xyz" OR query="*.top" OR query="*.click"
+```
+
+### 06. Newly Observed Domain
+
+```spl
+index=<DNS_INDEX>
+| stats earliest(_time) as first_seen count by query
+| sort first_seen
+```
+
+### 07. NXDOMAIN Hunting
+
+```spl
+index=<DNS_INDEX> response="NXDOMAIN"
+| stats count by src_ip,query
+| sort -count
+```
+
+### 08. High NXDOMAIN Rate
+
+```spl
+index=<DNS_INDEX> response="NXDOMAIN"
+| stats count by src_ip
+| where count > 100
+```
+
+### 09. DNS to Rare IP
+
+```spl
+index=<DNS_INDEX>
+| stats dc(src_ip) as clients by query,answer
+| sort clients
+```
+
+### 10. DNS TXT Queries
+
+```spl
+index=<DNS_INDEX> query_type=TXT
+| stats count by src_ip,query
+```
+
+### 11. Suspicious Subdomain Volume
+
+```spl
+index=<DNS_INDEX>
+| stats count by query
+| where count > 100
+```
+
+### 12. Potential DNS Tunneling
+
+```spl
+index=<DNS_INDEX>
+| eval query_length=len(query)
+| where query_length > 60
+| stats count avg(query_length) as avg_length by src_ip
+```
+
+### 13. Base64-Like DNS Queries
+
+```spl
+index=<DNS_INDEX>
+| regex query="^[A-Za-z0-9+/=]{30,}"
+```
+
+### 14. One Host → Many Domains
+
+```spl
+index=<DNS_INDEX>
+| stats dc(query) as domains by src_ip
+| where domains > 500
+```
+
+### 15. DNS Query Bursts
+
+```spl
+index=<DNS_INDEX>
+| bin _time span=5m
+| stats count by src_ip,_time
+| sort -count
+```
+
+### 16. Dynamic DNS
+
+```spl
+index=<DNS_INDEX>
+| search query="*duckdns*" OR query="*no-ip*" OR query="*dyn-dns*"
+```
+
+### 17. Suspicious Domain Keywords
+
+```spl
+index=<DNS_INDEX>
+| regex query="(?i)(login|verify|update|secure|account|wallet)"
+```
+
+### 18. Internal Host Querying External Rare Domain
+
+```spl
+index=<DNS_INDEX>
+| stats count by src_ip,query
+| sort src_ip,count
+```
+
+### 19. DNS by User
+
+```spl
+index=<DNS_INDEX>
+| stats count by user,query
+```
+
+### 20. DNS by Host
+
+```spl
+index=<DNS_INDEX>
+| stats count by host,query
+```
+
+### 21. DNS Process Hunting
+
+For Sysmon DNS telemetry:
+
+```spl
+index=<SYSMON_INDEX> EventCode=22
+| stats count by host,Image,QueryName
+| sort -count
+```
+
+---
+
+# 🌐 7. WEB PROXY / URL HUNTING
+
+**DATA:** Proxy / Secure Web Gateway  
+**INDEX:** `<PROXY_INDEX>`
+
+## 20+ Use Cases
+
+1. Rare destination domains
+2. High-risk URLs
+3. Newly observed domains
+4. Malware downloads
+5. Executable downloads
+6. Archive downloads
+7. Office document downloads
+8. Suspicious URL parameters
+9. Repeated blocked URLs
+10. User visiting known malicious domains
+11. Cloud storage uploads
+12. Large outbound uploads
+13. Unusual countries
+14. TOR destinations
+15. Newly registered domains
+16. URL shorteners
+17. Phishing keywords
+18. Credential harvesting pages
+19. Suspicious user-agent
+20. Direct IP browsing
+21. Proxy bypass attempts
+
+Example:
+
+```spl
+index=<PROXY_INDEX>
+| stats count by user,dest_domain
+| sort -count
+```
+
+---
+
+# 🛡️ 8. EDR / XDR HUNTING
+
+**DATA:** CrowdStrike / Defender / SentinelOne / Trend Micro  
+**INDEX:** `<EDR_INDEX>`
+
+## 20+ Use Cases
+
+1. Malware detections
+2. Suspicious process execution
+3. PowerShell
+4. Command shell
+5. Process injection
+6. Credential dumping
+7. Suspicious parent-child processes
+8. Persistence
+9. Registry modification
+10. Scheduled task creation
+11. Service creation
+12. Remote execution
+13. Lateral movement
+14. RDP
+15. SMB activity
+16. Suspicious outbound connection
+17. C2 communication
+18. File quarantine
+19. Detection followed by execution
+20. Multiple detections on same host
+21. Multiple hosts infected by same hash
+
+Example:
+
+```spl
+index=<EDR_INDEX>
+| stats count by host,user,process_name,parent_process
+| sort -count
+```
+
+---
+
+# 📧 9. EMAIL SECURITY HUNTING
+
+**DATA:** Microsoft 365 / Mimecast / Proofpoint / Barracuda  
+**INDEX:** `<EMAIL_INDEX>`
+
+## 20+ Use Cases
+
+1. Phishing emails
+2. Malware attachments
+3. Suspicious URLs
+4. URL click events
+5. User-reported phishing
+6. Sender spoofing
+7. Display-name spoofing
+8. Failed SPF
+9. Failed DKIM
+10. Failed DMARC
+11. External sender anomaly
+12. Mass email campaign
+13. Same malicious URL sent to many users
+14. Same attachment sent to many users
+15. Executable attachment
+16. Archive attachment
+17. Password-protected archive
+18. Credential phishing
+19. Business email compromise
+20. Mailbox forwarding changes
+21. Suspicious inbox rules
+
+Example:
+
+```spl
+index=<EMAIL_INDEX>
+| stats dc(recipient) as recipients values(recipient) as users by sender,url
+| where recipients > 5
+```
+
+---
+
+# ☁️ 10. AWS CLOUD HUNTING
+
+**DATA:** CloudTrail / GuardDuty / VPC Flow Logs / CloudWatch  
+**INDEX:** `<AWS_INDEX>`
+
+## 20+ Use Cases
+
+1. Root account activity
+2. IAM user creation
+3. IAM policy changes
+4. Access key creation
+5. Access key deletion
+6. Security group modification
+7. S3 bucket policy change
+8. S3 public access
+9. CloudTrail disabled
+10. CloudTrail modification
+11. MFA disabled
+12. Console login
+13. Failed console login
+14. Unusual region access
+15. Privilege escalation
+16. Role assumption
+17. Unusual API activity
+18. EC2 instance creation
+19. Security group opening SSH
+20. Security group opening RDP
+21. GuardDuty findings
+
+Example:
+
+```spl
+index=<AWS_INDEX>
+eventName=ConsoleLogin
+| stats count by userIdentity.userName,sourceIPAddress
+```
+
+---
+
+# ☁️ 11. MICROSOFT AZURE / ENTRA ID
+
+**DATA:** Entra ID / Azure Activity / Sign-in Logs  
+**INDEX:** `<AZURE_INDEX>`
+
+## 20+ Use Cases
+
+1. Failed sign-ins
+2. Successful sign-ins
+3. Password spray
+4. MFA failures
+5. MFA fatigue indicators
+6. Risky sign-ins
+7. New user creation
+8. User deletion
+9. Role assignment
+10. Privileged role activation
+11. Application consent
+12. OAuth permission changes
+13. Conditional Access changes
+14. Authentication from unusual country
+15. Impossible travel
+16. Legacy authentication
+17. Service principal creation
+18. Service principal credential changes
+19. Application registration
+20. Global Administrator activity
+21. Security policy modification
+
+---
+
+# 🏢 12. ACTIVE DIRECTORY HUNTING
+
+**DATA:** Domain Controller Security Logs  
+**INDEX:** `<AD_INDEX>`
+
+## 20+ Use Cases
+
+1. Password spraying
+2. Brute force
+3. Kerberoasting indicators
+4. AS-REP roasting indicators
+5. New user creation
+6. Privileged group modification
+7. Domain Admin membership changes
+8. Enterprise Admin changes
+9. Account lockouts
+10. Service account logins
+11. NTLM authentication
+12. LDAP activity
+13. RDP logins
+14. Lateral movement
+15. Pass-the-ticket indicators
+16. Pass-the-hash indicators
+17. Computer account creation
+18. Trust changes
+19. Group policy modification
+20. Admin logins from workstations
+21. Authentication anomalies
+
+---
+
+# 🔐 13. VPN HUNTING
+
+**INDEX:** `<VPN_INDEX>`
+
+## 20+ Use Cases
+
+1. Failed VPN login
+2. Successful VPN login
+3. Brute force
+4. Login from unusual country
+5. Multiple users from same IP
+6. One user from multiple countries
+7. Concurrent sessions
+8. After-hours VPN
+9. Privileged VPN login
+10. New VPN user
+11. VPN configuration change
+12. MFA failures
+13. MFA bypass indicators
+14. Long-duration sessions
+15. High data transfer
+16. Suspicious source IP
+17. Tor/VPN exit node
+18. Repeated disconnect/reconnect
+19. Disabled user VPN login
+20. VPN login followed by privileged activity
+
+---
+
+# 📡 14. IDS / IPS HUNTING
+
+**INDEX:** `<IDS_INDEX>`
+
+## 20+ Use Cases
+
+1. Port scanning
+2. Host scanning
+3. Exploit attempts
+4. SQL injection
+5. Command injection
+6. Web shell indicators
+7. Brute force
+8. Malware C2
+9. DNS tunneling
+10. Suspicious outbound connection
+11. Known malicious IP
+12. Known malicious domain
+13. Signature spikes
+14. Repeated exploit attempts
+15. Same source attacking many hosts
+16. Same destination attacked by many sources
+17. Critical severity alerts
+18. Blocked exploit attempts
+19. Allowed exploit attempts
+20. IDS alert followed by successful authentication
+21. IDS alert followed by endpoint execution
+
+---
+
+# 📦 15. APPLICATION LOG HUNTING
+
+**INDEX:** `<APPLICATION_INDEX>`
+
+## 20+ Use Cases
+
+1. Authentication failures
+2. Authentication success
+3. Privilege changes
+4. Admin actions
+5. API abuse
+6. Excessive requests
+7. HTTP 401 spikes
+8. HTTP 403 spikes
+9. HTTP 500 spikes
+10. SQL errors
+11. Command execution
+12. File uploads
+13. File downloads
+14. Suspicious user agents
+15. API token usage
+16. Session anomalies
+17. Account creation
+18. Password reset
+19. Configuration changes
+20. Unusual geographic access
+21. Data export activity
+
+---
+
+# 🧑‍💻 16. DATABASE SECURITY HUNTING
+
+**INDEX:** `<DATABASE_INDEX>`
+
+## 20+ Use Cases
+
+1. Failed database login
+2. Successful login
+3. Privileged login
+4. New database user
+5. Permission change
+6. Role change
+7. Large query
+8. Large data extraction
+9. After-hours access
+10. Unusual source host
+11. SQL injection indicators
+12. Administrative commands
+13. Schema modification
+14. Table deletion
+15. Bulk export
+16. Backup activity
+17. Unexpected application access
+18. Service account anomaly
+19. Repeated failed queries
+20. Sensitive table access
+21. Database configuration changes
+
+---
+
+# 🧑‍💼 17. DLP HUNTING
+
+**INDEX:** `<DLP_INDEX>`
+
+## 20+ Use Cases
+
+1. Sensitive file upload
+2. Large data transfer
+3. USB copy
+4. External cloud upload
+5. Personal email upload
+6. Sensitive document access
+7. Mass file download
+8. Data classification violation
+9. PII movement
+10. Financial data movement
+11. Source-code exfiltration
+12. Credential file movement
+13. Archive creation
+14. Encryption before upload
+15. After-hours data transfer
+16. Repeated policy violations
+17. DLP policy bypass
+18. Cloud storage upload
+19. External sharing
+20. Unusual user data volume
+21. Insider-risk indicators
+
+---
+
+# 🧑‍🔧 18. PATCH / VULNERABILITY HUNTING
+
+**INDEX:** `<VULNERABILITY_INDEX>`
+
+## 20+ Use Cases
+
+1. Critical vulnerabilities
+2. Internet-facing vulnerable hosts
+3. Exploitable vulnerabilities
+4. Missing security patches
+5. Unsupported operating systems
+6. Critical CVEs
+7. Repeated vulnerability detection
+8. Vulnerability after exploitation attempt
+9. Vulnerable service exposure
+10. Open management ports
+11. Weak TLS
+12. Expired certificates
+13. Missing endpoint protection
+14. Unmanaged assets
+15. New vulnerable asset
+16. Vulnerability age
+17. Critical asset vulnerability
+18. Internet-exposed database
+19. Internet-exposed RDP
+20. Internet-exposed SSH
+21. Vulnerability remediation validation
+
+---
+
+# 🧩 19. SECURITY CORRELATION HUNTING
+
+This is where Splunk becomes more useful than simply staring at thousands of logs and pretending that scrolling is threat hunting.
+
+### Example:
+
+```text
+4625 Failed Login
+       ↓
+4624 Successful Login
+       ↓
+PowerShell Execution
+       ↓
+Sysmon Network Connection
+       ↓
+DNS Query
+       ↓
+EDR Detection
+```
+
+### SPL concept
+
+```spl
+index=*
+(src_ip="<SUSPICIOUS_IP>" OR user="<SUSPICIOUS_USER>" OR host="<SUSPICIOUS_HOST>")
+| stats count by index,sourcetype,host,user,src_ip,dest_ip
+| sort -count
+```
+
+---
+
+# 🚨 20. HIGH-VALUE SOC CORRELATION USE CASES
+
+At least these should eventually become dedicated detection/correlation searches:
+
+| # | Correlation |
+|---|---|
+| 01 | Brute Force → Successful Login |
+| 02 | Phishing Email → URL Click |
+| 03 | URL Click → File Download |
+| 04 | File Download → Process Execution |
+| 05 | Process Execution → Network Connection |
+| 06 | Malware Detection → User Login |
+| 07 | PowerShell → External Connection |
+| 08 | Office → PowerShell |
+| 09 | Office → CMD |
+| 10 | New Account → Privileged Group |
+| 11 | Privileged Login → Sensitive Resource |
+| 12 | VPN Login → Admin Activity |
+| 13 | RDP Login → PowerShell |
+| 14 | SSH Failure → SSH Success |
+| 15 | DNS Anomaly → Network Connection |
+| 16 | Firewall Block → Endpoint Alert |
+| 17 | Exploit Attempt → Successful Authentication |
+| 18 | Exploit Attempt → Web Shell |
+| 19 | EDR Alert → Lateral Movement |
+| 20 | Data Access → Large Data Transfer |
+| 21 | DLP Alert → Cloud Upload |
+| 22 | Suspicious Login → MFA Failure |
+| 23 | Cloud Privilege Change → API Activity |
+| 24 | Account Creation → Privileged Activity |
+| 25 | Security Log Cleared → Suspicious Process |
+
+---
+
+# 🔎 21. ENTITY PIVOTING
+
+The most important SOC skill is often not the first query. It's knowing **where to go next**.
+
+### IP Pivot
+
+```spl
+index=*
+| search src_ip="<IP>"
+| stats count by index,sourcetype,host,user,dest_ip
+```
+
+### User Pivot
+
+```spl
+index=*
+| search user="<USER>"
+| stats count by index,sourcetype,host,src_ip,dest_ip
+```
+
+### Host Pivot
+
+```spl
+index=*
+| search host="<HOST>"
+| stats count by index,sourcetype,user,Image,CommandLine
+```
+
+### Hash Pivot
+
+```spl
+index=*
+| search hash="<HASH>"
+| stats count by index,sourcetype,host,user
+```
+
+### Domain Pivot
+
+```spl
+index=*
+| search domain="<DOMAIN>"
+| stats count by index,sourcetype,src_ip,host,user
+```
+
+---
+
+# 🧠 22. BASELINE → ANOMALY → INVESTIGATION
+
+A strong hunting workflow should not immediately label everything malicious.
+
+```text
+Normal Baseline
+      ↓
+Identify Deviation
+      ↓
+Determine Rarity
+      ↓
+Add Context
+      ↓
+Correlate
+      ↓
+Investigate
+      ↓
+Benign / Suspicious / Malicious
+```
+
+### Example
+
+A PowerShell execution alone:
+
+```text
+PowerShell
+```
+
+is not necessarily malicious.
+
+But:
+
+```text
+User
+ ↓
+Outlook
+ ↓
+PowerShell
+ ↓
+Encoded Command
+ ↓
+Internet Connection
+ ↓
+Executable Download
+ ↓
+EDR Detection
+```
+
+is a much stronger investigation path.
+
+---
+
+# 🛠️ 23. VALIDATION CHECKLIST
+
+Before creating a detection from a hunting query:
+
+### 📍 DATA
+
+- Is the required telemetry actually onboarded?
+- Is the correct index being searched?
+- Is the sourcetype correct?
+- Are events arriving continuously?
+
+### ⚙️ FIELDS
+
+- Are fields extracted correctly?
+- Are usernames normalized?
+- Are source/destination fields available?
+- Is timestamp parsing correct?
+
+### 🔎 QUERY
+
+- Does the SPL return expected data?
+- Is the query too broad?
+- Is the query too expensive?
+- Can it be optimized?
+
+### 📊 BASELINE
+
+- What is normal?
+- How frequently does the behavior occur?
+- Which users/hosts generate it normally?
+
+### 🚨 DETECTION
+
+- What makes the activity suspicious?
+- What threshold should be used?
+- What exclusions are required?
+- What severity should be assigned?
+
+### 🧑‍💻 RESPONSE
+
+- What should the SOC analyst investigate?
+- What entities should be pivoted?
+- What containment action may be required?
+
+---
+
+# 🛡️ 24. FROM HUNTING TO DETECTION ENGINEERING
+
+A hunting query should eventually become a detection only when it has enough context.
+
+```text
+Threat Hypothesis
+       ↓
+Hunting Query
+       ↓
+Historical Analysis
+       ↓
+False Positive Analysis
+       ↓
+Tuning
+       ↓
+Threshold
+       ↓
+Correlation
+       ↓
+Detection Rule
+       ↓
+Alert
+       ↓
+SOC Investigation
+       ↓
+Incident Response
+```
+
+---
+
+# 🎯 FINAL SOC TAKEAWAY
+
+Threat hunting in Splunk is **not about collecting hundreds of SPL queries**.
+
+It is about understanding:
+
+```text
+📥 Telemetry
+   ↓
+🔎 Query
+   ↓
+📊 Baseline
+   ↓
+🚨 Anomaly
+   ↓
+🔗 Correlation
+   ↓
+🧑‍💻 Investigation
+   ↓
+🛡️ Detection
+   ↓
+🚑 Response
+```
+
+The GitHub repository can therefore be organized as:
+
+```text
+Splunk/
+├── 01-Architecture/
+├── 02-SIEM-Integration/
+├── 03-Data-Onboarding/
+├── 04-CIM/
+├── 05-SPL/
+│   ├── Authentication/
+│   ├── Windows/
+│   ├── Sysmon/
+│   ├── Linux/
+│   ├── Firewall/
+│   ├── DNS/
+│   ├── Proxy/
+│   ├── EDR-XDR/
+│   ├── Email/
+│   ├── AWS/
+│   ├── Azure-Entra/
+│   ├── Active-Directory/
+│   ├── VPN/
+│   ├── IDS-IPS/
+│   ├── DLP/
+│   ├── Database/
+│   ├── Applications/
+│   └── Vulnerability-Management/
+├── 06-Detection-Engineering/
+├── 07-Correlation-Rules/
+├── 08-Risk-Based-Alerting/
+├── 09-Threat-Hunting/
+├── 10-Investigation/
+├── 11-Incident-Response/
+├── 12-Dashboards/
+└── 13-Troubleshooting/
+```
+
+**This is the better GitHub version:** each source gets its own directory, and each directory can eventually contain **20–50 hunting queries**, sample logs, expected results, false-positive considerations, tuning guidance, and detection candidates. That turns the repository from “I know some SPL” into an actual **SOC analyst reference lab**.
