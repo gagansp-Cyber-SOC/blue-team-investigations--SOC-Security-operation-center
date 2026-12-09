@@ -1,0 +1,1449 @@
+# LOLBins: Advanced SOC Threat Hunting & Incident Investigation
+
+### Detecting Living-off-the-Land Attacks Without Relying on Malware Signatures
+
+![Cybersecurity](https://img.shields.io/badge/Domain-Cybersecurity-blue)
+![SOC](https://img.shields.io/badge/Focus-SOC%20%26%20Threat%20Hunting-red)
+![Windows](https://img.shields.io/badge/Platform-Windows-0078D4)
+![MITRE ATT&CK](https://img.shields.io/badge/Framework-MITRE%20ATT%26CK-orange)
+![Investigation](https://img.shields.io/badge/Type-Incident%20Investigation-green)
+
+---
+
+## 1. Introduction
+
+Living-off-the-Land (LotL) attacks are a category of cyberattacks in which threat actors abuse legitimate operating system utilities, administrative tools, scripts and trusted applications to perform malicious activities.
+
+Rather than depending entirely on custom malware or suspicious executable files, attackers may use tools already available within the target environment.
+
+Windows provides numerous utilities for system administration, scripting, remote management, file operations and automation. These tools are essential for normal enterprise operations, but their capabilities can also be abused.
+
+Examples include:
+
+- PowerShell for script execution and system reconnaissance.
+- Windows Management Instrumentation (WMI) for system discovery and remote administration.
+- Certutil for file manipulation.
+- Rundll32 for DLL-related execution.
+- Regsvr32 for DLL and scriptlet handling.
+- Mshta for HTML Application execution.
+- Scheduled Tasks for automated execution and persistence.
+- Windows Services for background execution.
+- Windows Script Host for VBScript and JScript execution.
+
+The primary challenge for a Security Operations Center (SOC) is that the executable itself may be legitimate, digitally signed and located in its expected Windows directory.
+
+**The investigation must therefore focus on execution context, process relationships, command-line behaviour, user identity, system modifications and network activity.**
+
+### Investigation objective
+
+This repository demonstrates how SOC analysts can:
+
+1. Identify suspicious execution of legitimate Windows utilities.
+2. Reconstruct process execution chains.
+3. Investigate PowerShell and script activity.
+4. Identify persistence mechanisms.
+5. Investigate credential access attempts.
+6. Detect lateral movement.
+7. Correlate endpoint and network telemetry.
+8. Determine the scope and business impact.
+9. Build SIEM detection and threat-hunting queries.
+10. Perform containment, eradication and root cause analysis.
+
+---
+
+## 2. Understanding Living-off-the-Land Binaries
+
+LOLBins are legitimate binaries that can be abused to perform activities associated with cyberattacks.
+
+Their presence does not automatically indicate malicious activity.
+
+For example, PowerShell may be used by an IT administrator to automate system configuration. The same executable may also be abused by an attacker to execute unauthorized scripts.
+
+The distinction is established through contextual investigation.
+
+### 2.1 Common Windows LOLBins
+
+| Executable | Standard Windows location | Investigation focus |
+|---|---|---|
+| powershell.exe | C:\Windows\System32\WindowsPowerShell\v1.0\ | Script execution |
+| pwsh.exe | C:\Program Files\PowerShell\7\ | PowerShell 7 activity |
+| cmd.exe | C:\Windows\System32\ | Command execution |
+| wmic.exe | C:\Windows\System32\wbem\ | WMI operations |
+| rundll32.exe | C:\Windows\System32\ | DLL execution |
+| regsvr32.exe | C:\Windows\System32\ | DLL and scriptlet activity |
+| mshta.exe | C:\Windows\System32\ | HTA execution |
+| certutil.exe | C:\Windows\System32\ | File manipulation |
+| schtasks.exe | C:\Windows\System32\ | Scheduled task management |
+| wscript.exe | C:\Windows\System32\ | Script execution |
+| cscript.exe | C:\Windows\System32\ | Command-line script execution |
+| bitsadmin.exe | C:\Windows\System32\ | Background transfer jobs |
+| reg.exe | C:\Windows\System32\ | Registry modifications |
+| sc.exe | C:\Windows\System32\ | Service management |
+| msiexec.exe | C:\Windows\System32\ | Windows Installer operations |
+
+**Important:** WMIC is deprecated on newer Windows versions, although it may remain available depending on the operating system installation.
+
+### 2.2 Important investigation locations
+
+#### User-writable directories
+
+```text
+C:\Users\<username>\AppData\Local\
+
+C:\Users\<username>\AppData\Roaming\
+
+C:\Users\<username>\AppData\Local\Temp\
+
+C:\Users\Public\
+
+C:\Windows\Temp\
+
+C:\ProgramData\
+```
+
+#### Windows execution and persistence directories
+
+```text
+C:\Windows\System32\Tasks\
+
+C:\Windows\System32\Wbem\
+
+C:\Windows\System32\WindowsPowerShell\
+
+C:\Windows\System32\GroupPolicy\
+
+C:\Windows\System32\drivers\
+```
+
+#### Startup locations
+
+```text
+%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\
+
+%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs\Startup\
+```
+
+#### Registry persistence locations
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+
+HKLM\Software\Microsoft\Windows\CurrentVersion\Run
+
+HKLM\Software\Microsoft\Windows\CurrentVersion\RunOnce
+
+HKLM\SYSTEM\CurrentControlSet\Services
+```
+
+These locations contain legitimate system and application artifacts. Investigators must establish ownership, modification history, execution relationships and expected system behaviour before classifying an artifact as malicious.
+
+---
+
+## 3. Investigation Scenario
+
+### Incident: Suspicious LOLBin Execution in an Enterprise Environment
+
+Consider a hypothetical enterprise environment.
+
+**Infrastructure:**
+
+- Windows 10/11 employee workstations.
+- Windows Server 2016/2019/2022.
+- Active Directory domain services.
+- CrowdStrike Falcon or Microsoft Defender for Endpoint.
+- Microsoft Sentinel or Splunk SIEM.
+- Sysmon and Windows Event Logging.
+- Enterprise firewall and DNS monitoring.
+
+### Initial detection
+
+The SOC receives an endpoint alert involving suspicious PowerShell execution.
+
+Initial observations:
+
+- PowerShell is digitally signed by Microsoft.
+- The executable resides in its expected Windows directory.
+- No known malware hash is identified.
+- The EDR sensor reports healthy status.
+- The associated user account is legitimate.
+- An unexpected parent-child process relationship is observed.
+
+The alert cannot be dismissed simply because the executable is legitimate.
+
+### Initial investigation questions
+
+1. Which process initiated PowerShell?
+2. What command-line arguments were used?
+3. Which user account executed the process?
+4. Was the execution interactive or automated?
+5. Were external network connections established?
+6. Were files created or modified?
+7. Were registry keys changed?
+8. Was persistence established?
+9. Were credentials accessed?
+10. Did activity spread to other endpoints?
+
+**Investigation hypothesis:** A threat actor may be abusing legitimate Windows utilities to execute unauthorized activities.
+
+This remains a hypothesis until supported by evidence.
+
+---
+
+## 4. Establishing the Investigation Environment
+
+Before beginning detailed analysis, identify the available telemetry sources.
+
+### 4.1 Windows Event Logs
+
+Open:
+
+```text
+eventvwr.msc
+```
+
+Navigate to:
+
+```text
+Event Viewer
+    |
+    +-- Windows Logs
+    |      |
+    |      +-- Security
+    |      +-- System
+    |      +-- Application
+    |
+    +-- Applications and Services Logs
+           |
+           +-- Microsoft
+                  |
+                  +-- Windows
+                         |
+                         +-- PowerShell
+                         |      |
+                         |      +-- Operational
+                         |
+                         +-- TaskScheduler
+                         |      |
+                         |      +-- Operational
+                         |
+                         +-- WMI-Activity
+                         |      |
+                         |      +-- Operational
+                         |
+                         +-- Sysmon
+                                |
+                                +-- Operational
+```
+
+Some channels and events require additional configuration or administrative permissions.
+
+### 4.2 Important Windows Security Event IDs
+
+| Event ID | Description | Investigation purpose |
+|---|---|---|
+| 4624 | Successful logon | Identify successful authentication |
+| 4625 | Failed logon | Identify authentication failures |
+| 4648 | Explicit credentials used | Investigate alternate credential usage |
+| 4672 | Special privileges assigned | Identify privileged sessions |
+| 4688 | Process creation | Reconstruct process execution |
+| 4697 | Service installed | Investigate service installation |
+| 4698 | Scheduled task created | Investigate persistence |
+| 4702 | Scheduled task updated | Investigate task modification |
+| 4720 | User account created | Identify unexpected accounts |
+| 4728 | Member added to global security group | Investigate privilege changes |
+| 4732 | Member added to local security group | Investigate local privilege changes |
+| 4768 | Kerberos authentication ticket requested | Investigate authentication patterns |
+| 4769 | Kerberos service ticket requested | Investigate service ticket activity |
+| 4776 | NTLM credential validation | Investigate NTLM authentication |
+
+### 4.3 Important System Events
+
+| Event ID | Description |
+|---|---|
+| 7045 | New service installed |
+| 7036 | Service entered a particular state |
+
+Event 7045 belongs to the System log, not the Security log.
+
+### 4.4 PowerShell Logging Events
+
+| Event ID | Description |
+|---|---|
+| 4103 | Module logging |
+| 4104 | Script Block Logging |
+
+Useful location:
+
+```text
+Microsoft-Windows-PowerShell/Operational
+```
+
+PowerShell logging must be enabled through appropriate policy configuration. Absence of an event does not establish that a script was not executed.
+
+### 4.5 Sysmon Event IDs
+
+| Event ID | Description | Investigation focus |
+|---|---|---|
+| 1 | Process creation | Process ancestry and command line |
+| 2 | File creation time changed | Timestamp manipulation |
+| 3 | Network connection | Process-associated network activity |
+| 5 | Process termination | Process lifecycle |
+| 6 | Driver loaded | Driver activity |
+| 7 | Image loaded | DLL and module loading |
+| 8 | CreateRemoteThread | Potential process injection |
+| 10 | Process access | Sensitive process access |
+| 11 | File created | File activity |
+| 12 | Registry object create/delete | Registry modifications |
+| 13 | Registry value set | Configuration changes |
+| 14 | Registry key/value renamed | Registry changes |
+| 19 | WMI event filter registered | WMI persistence |
+| 20 | WMI event consumer registered | WMI persistence |
+| 21 | WMI consumer-to-filter binding | WMI persistence |
+| 22 | DNS query | DNS activity |
+| 25 | Process tampering | Process manipulation |
+
+Sysmon events depend on configuration. For example, network connections and image loads must be configured for collection.
+
+---
+
+## 5. Phase 1: Initial Execution and Process Ancestry
+
+### Objective
+
+Identify how suspicious execution started and reconstruct the parent-child process relationships.
+
+### Example process tree
+
+```text
+WINWORD.EXE
+    |
+    +-- powershell.exe
+            |
+            +-- cmd.exe
+                    |
+                    +-- certutil.exe
+```
+
+This is a hypothetical execution chain used for investigation practice.
+
+An Office application launching PowerShell unexpectedly may deserve investigation, but process relationships alone are not sufficient to establish compromise.
+
+### Evidence to collect
+
+- Parent process name.
+- Parent process ID.
+- Parent process GUID, where available.
+- Child process name.
+- Child process ID.
+- Process GUID.
+- Complete command line.
+- Executable path.
+- SHA256 hash.
+- Digital signature.
+- User account.
+- Logon ID.
+- Process creation timestamp.
+
+### Investigation tools
+
+- CrowdStrike Falcon Process Explorer.
+- Microsoft Defender Advanced Hunting.
+- Sysmon Event ID 1.
+- Windows Security Event ID 4688.
+- Microsoft Sysinternals Process Explorer.
+- Splunk.
+- Microsoft Sentinel.
+
+### PowerShell: Retrieve process creation events
+
+```powershell
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4688
+    StartTime = (Get-Date).AddHours(-24)
+} | Select-Object TimeCreated, Message |
+Format-List
+```
+
+### Sysmon process creation investigation
+
+```powershell
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-Sysmon/Operational'
+    Id = 1
+    StartTime = (Get-Date).AddHours(-24)
+} | Select-Object TimeCreated, Message |
+Format-List
+```
+
+### Questions to answer
+
+1. Was the parent process expected to launch a scripting interpreter?
+2. Was the execution initiated by an interactive user?
+3. Did the process execute from a legitimate location?
+4. Were unusual command-line arguments present?
+5. Did the executable have a valid signature?
+6. Did the process create additional child processes?
+7. Did the process communicate with external infrastructure?
+
+### Expected investigation outcome
+
+Establish whether the process execution is consistent with normal business activity or represents suspicious behaviour requiring deeper investigation.
+
+---
+
+## 6. Phase 2: PowerShell Investigation
+
+### Objective
+
+Determine what the PowerShell process executed and whether the activity involved reconnaissance, file manipulation, unauthorized script execution or external communication.
+
+### Important evidence locations
+
+```text
+C:\Windows\System32\WindowsPowerShell\v1.0\
+
+C:\Program Files\PowerShell\7\
+
+C:\Windows\System32\winevt\Logs\
+```
+
+PowerShell Operational logging:
+
+```text
+Microsoft-Windows-PowerShell/Operational
+```
+
+### Areas to investigate
+
+- Script Block Logging.
+- Module Logging.
+- Command-line arguments.
+- Encoded command indicators.
+- Dynamic script construction.
+- File creation and modification.
+- External network connections.
+- Child process execution.
+- System information discovery.
+- Credential-related activity.
+
+### Retrieve PowerShell Event ID 4104
+
+```powershell
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-PowerShell/Operational'
+    Id = 4104
+    StartTime = (Get-Date).AddHours(-24)
+} | Select-Object TimeCreated, Message |
+Format-List
+```
+
+### Retrieve PowerShell Event ID 4103
+
+```powershell
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-PowerShell/Operational'
+    Id = 4103
+    StartTime = (Get-Date).AddHours(-24)
+} | Select-Object TimeCreated, Message |
+Format-List
+```
+
+### Investigation considerations
+
+A suspicious PowerShell command should be evaluated using:
+
+- Execution context.
+- Script content.
+- Parent process.
+- User identity.
+- Execution time.
+- Associated network activity.
+- Files accessed or created.
+- Subsequent process activity.
+
+Encoded PowerShell commands are not automatically malicious. Enterprise automation may also use encoded commands.
+
+### Expected investigation outcome
+
+Determine the actual purpose and effects of the PowerShell execution, rather than relying on keywords or command-line patterns alone.
+
+---
+
+## 7. Phase 3: Investigating Other LOLBins
+
+### Certutil.exe
+
+**Location:**
+
+```text
+C:\Windows\System32\certutil.exe
+```
+
+Legitimate purpose:
+
+Certificate management and related cryptographic operations.
+
+Investigation focus:
+
+- Unexpected file creation.
+- File decoding activity.
+- Unusual network connections.
+- Parent process relationships.
+- Destination domains and IP addresses.
+- Resulting file hashes.
+
+### Rundll32.exe
+
+**Location:**
+
+```text
+C:\Windows\System32\rundll32.exe
+```
+
+Legitimate purpose:
+
+Invoking functionality exposed by DLLs.
+
+Investigation focus:
+
+- DLL path.
+- DLL digital signature.
+- Exported function.
+- Parent process.
+- Loaded modules.
+- Associated network connections.
+- File creation and process behaviour.
+
+### Regsvr32.exe
+
+**Location:**
+
+```text
+C:\Windows\System32\regsvr32.exe
+```
+
+Legitimate purpose:
+
+Registering and unregistering COM components.
+
+Investigation focus:
+
+- Referenced DLL or scriptlet.
+- Execution parameters.
+- Network activity.
+- Parent process.
+- File and registry modifications.
+
+### Mshta.exe
+
+**Location:**
+
+```text
+C:\Windows\System32\mshta.exe
+```
+
+Legitimate purpose:
+
+Executing Microsoft HTML Applications.
+
+Investigation focus:
+
+- HTA file location.
+- Parent process.
+- Script content.
+- External references.
+- Child process creation.
+- Associated file modifications.
+
+### WMIC.exe
+
+**Location:**
+
+```text
+C:\Windows\System32\wbem\wmic.exe
+```
+
+Legitimate purpose:
+
+Managing and querying Windows Management Instrumentation.
+
+Investigation focus:
+
+- WMI queries.
+- Remote computer references.
+- User context.
+- Remote process creation.
+- WMI event logs.
+- Related authentication events.
+
+### Schtasks.exe
+
+**Location:**
+
+```text
+C:\Windows\System32\schtasks.exe
+```
+
+Legitimate purpose:
+
+Managing Windows Scheduled Tasks.
+
+Investigation focus:
+
+- Task creation and modification.
+- Task execution action.
+- Trigger configuration.
+- Execution principal.
+- Task XML.
+- Associated process creation.
+
+### Useful forensic tools
+
+| Tool | Purpose |
+|---|---|
+| Process Explorer | Process relationships and loaded modules |
+| Process Monitor | File, registry and process activity |
+| Autoruns | Startup and persistence investigation |
+| Sigcheck | File signature and metadata validation |
+| TCPView | Active network connections |
+| Sysmon | Endpoint telemetry |
+| EDR | Behavioural and process investigation |
+
+---
+
+## 8. Phase 4: Persistence Investigation
+
+### Objective
+
+Identify whether unauthorized execution can continue after process termination, logout or system restart.
+
+### 8.1 Scheduled Tasks
+
+Important directory:
+
+```text
+C:\Windows\System32\Tasks\
+```
+
+Relevant events:
+
+- Security 4698.
+- Security 4702.
+- TaskScheduler Operational events.
+
+Read-only enumeration:
+
+```powershell
+Get-ScheduledTask |
+Select-Object TaskName, TaskPath, State
+```
+
+Inspect task details:
+
+```powershell
+Get-ScheduledTask |
+ForEach-Object {
+    [PSCustomObject]@{
+        TaskName = $_.TaskName
+        TaskPath = $_.TaskPath
+        State = $_.State
+        Actions = (
+            $_.Actions |
+            ForEach-Object {
+                "$($_.Execute) $($_.Arguments)"
+            }
+        ) -join '; '
+    }
+} | Format-Table -AutoSize
+```
+
+Investigate the task's execution command, principal, trigger, creation time and related process activity.
+
+### 8.2 Registry Run Keys
+
+Important registry locations:
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+
+HKLM\Software\Microsoft\Windows\CurrentVersion\Run
+
+HKLM\Software\Microsoft\Windows\CurrentVersion\RunOnce
+```
+
+Read-only investigation:
+
+```powershell
+$keys = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+)
+
+foreach ($key in $keys) {
+    if (Test-Path $key) {
+        Get-ItemProperty -Path $key
+    }
+}
+```
+
+### 8.3 Windows Services
+
+Important registry location:
+
+```text
+HKLM\SYSTEM\CurrentControlSet\Services
+```
+
+Service enumeration:
+
+```powershell
+Get-CimInstance Win32_Service |
+Select-Object Name, DisplayName, State,
+StartMode, StartName, PathName |
+Format-Table -AutoSize
+```
+
+Investigate:
+
+- Unexpected service installation.
+- Unusual executable paths.
+- Services running from writable directories.
+- Unexpected service accounts.
+- Image path changes.
+- Related Event ID 7045 and 4697 records.
+
+### 8.4 WMI Persistence
+
+Namespace:
+
+```text
+root\subscription
+```
+
+Relevant Sysmon events:
+
+- 19: WMI event filter.
+- 20: WMI event consumer.
+- 21: WMI filter-to-consumer binding.
+
+Read-only investigation:
+
+```powershell
+Get-CimInstance -Namespace root/subscription `
+-ClassName __EventFilter
+```
+
+```powershell
+Get-CimInstance -Namespace root/subscription `
+-ClassName CommandLineEventConsumer
+```
+
+```powershell
+Get-CimInstance -Namespace root/subscription `
+-ClassName __FilterToConsumerBinding
+```
+
+Correlate filters, consumers and bindings to understand whether an unexpected permanent WMI subscription exists.
+
+### Expected investigation outcome
+
+Establish whether unauthorized persistence exists, identify the responsible account and process, and preserve the associated forensic evidence.
+
+---
+
+## 9. Phase 5: Credential Access Investigation
+
+### Objective
+
+Determine whether an attacker attempted to access authentication material or misuse privileged accounts.
+
+### Important areas
+
+| Evidence | Investigation purpose |
+|---|---|
+| LSASS access | Identify suspicious process access |
+| Credential Manager | Investigate credential-related activity |
+| Security 4648 | Explicit credential usage |
+| Security 4624 | Successful authentication |
+| Security 4625 | Failed authentication |
+| Security 4672 | Privileged logon |
+| Security 4768 | Kerberos TGT requests |
+| Security 4769 | Kerberos service ticket requests |
+| Security 4776 | NTLM validation |
+| Sysmon 10 | Process access |
+| EDR telemetry | Credential access detections |
+
+### Important system path
+
+```text
+C:\Windows\System32\lsass.exe
+```
+
+### Investigation tools
+
+- Microsoft Defender for Endpoint.
+- CrowdStrike Falcon.
+- Sysmon.
+- Windows Security logs.
+- Microsoft Defender for Identity, if deployed.
+- Active Directory audit logs.
+
+### Investigation questions
+
+1. Which process accessed LSASS?
+2. Was the process expected to access a sensitive system process?
+3. Was the process digitally signed?
+4. Which account initiated the process?
+5. Did privileged authentication occur afterward?
+6. Were unexpected authentication attempts observed?
+7. Did the same account access multiple endpoints?
+8. Were there indicators of unusual Kerberos or NTLM behaviour?
+
+**Important:** LSASS access does not automatically mean credential theft. Legitimate endpoint security software and operating system components may access sensitive processes.
+
+---
+
+## 10. Phase 6: Lateral Movement Investigation
+
+### Objective
+
+Establish whether the activity spread from the initial endpoint to other systems.
+
+### Important services and ports
+
+| Port | Protocol | Investigation focus |
+|---|---|---|
+| 135 | RPC | Remote procedure calls |
+| 139 | NetBIOS | Legacy SMB communication |
+| 445 | SMB | File sharing and remote administration |
+| 3389 | RDP | Remote interactive access |
+| 5985 | WinRM HTTP | Remote management |
+| 5986 | WinRM HTTPS | Encrypted remote management |
+
+### Relevant Windows components
+
+```text
+C:\Windows\System32\wbem\WmiPrvSE.exe
+
+C:\Windows\System32\svchost.exe
+
+C:\Windows\System32\services.exe
+
+C:\Windows\System32\taskhostw.exe
+```
+
+### Investigation evidence
+
+- Security 4624.
+- Security 4648.
+- Security 4672.
+- Security 4697.
+- Security 4698.
+- System 7045.
+- Sysmon 1.
+- Sysmon 3.
+- Firewall connection logs.
+- VPN authentication logs.
+- Active Directory audit records.
+
+### Correlation example
+
+Suppose an endpoint initiates an unusual SMB connection to another workstation.
+
+Shortly afterward:
+
+- The destination workstation records a new service.
+- A privileged account authenticates.
+- A process executes under that account.
+- Additional network connections appear.
+
+This sequence warrants a lateral movement investigation.
+
+Do not classify a remote administration connection as malicious without validating the source, destination, account, business purpose and execution evidence.
+
+---
+
+## 11. Phase 7: Network Investigation and Possible Data Exfiltration
+
+### Objective
+
+Determine whether suspicious processes established unauthorized external communication or transferred sensitive information.
+
+### Evidence sources
+
+| Source | Evidence |
+|---|---|
+| Firewall | Source and destination IP, port, traffic volume |
+| DNS | Domain queries and resolved addresses |
+| Proxy | URL, user, response code |
+| EDR | Process-associated network activity |
+| NDR | Network behaviour and traffic patterns |
+| SIEM | Cross-source event correlation |
+
+### Investigation questions
+
+- Did PowerShell initiate external communication?
+- Did Certutil or another utility contact an external destination?
+- Was the destination previously observed?
+- Was the domain newly registered or otherwise suspicious?
+- Did DNS queries originate from unexpected processes?
+- Was data transferred to an unusual destination?
+- Were large outbound transfers observed?
+- Was access made to unauthorized cloud storage?
+- Did network communication continue after the initial process ended?
+
+### Important distinction
+
+An outbound connection does not prove data exfiltration.
+
+The investigation should establish:
+
+1. Which process initiated the connection.
+2. Which account was involved.
+3. What destination was contacted.
+4. What data was transferred, where observable.
+5. Whether the communication was authorized.
+6. Whether sensitive information was accessed.
+
+---
+
+## 12. Phase 8: SIEM Threat Hunting
+
+The following queries provide practical starting points for identifying suspicious activity.
+
+All examples are intended for authorized defensive monitoring.
+
+### 12.1 Microsoft Defender Advanced Hunting: LOLBin Execution
+
+Table: `DeviceProcessEvents`
+
+```kusto
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where FileName in~ (
+    "powershell.exe",
+    "pwsh.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "certutil.exe",
+    "wmic.exe",
+    "schtasks.exe"
+)
+| project
+    Timestamp,
+    DeviceName,
+    AccountName,
+    FileName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    SHA256
+| order by Timestamp desc
+```
+
+**Investigation purpose:**
+
+Identify commonly abused Windows utilities and review their execution context.
+
+### 12.2 Suspicious Parent-Child Relationships
+
+```kusto
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where FileName in~ (
+    "powershell.exe",
+    "cmd.exe",
+    "mshta.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "rundll32.exe"
+)
+| where InitiatingProcessFileName in~ (
+    "winword.exe",
+    "excel.exe",
+    "outlook.exe",
+    "acrord32.exe",
+    "w3wp.exe"
+)
+| project
+    Timestamp,
+    DeviceName,
+    AccountName,
+    InitiatingProcessFileName,
+    FileName,
+    ProcessCommandLine,
+    InitiatingProcessCommandLine
+| order by Timestamp desc
+```
+
+**Investigation purpose:**
+
+Identify unexpected application-to-interpreter execution relationships.
+
+### 12.3 Correlating Process Execution with Network Activity
+
+```kusto
+let SuspiciousProcesses =
+    DeviceProcessEvents
+    | where Timestamp > ago(24h)
+    | where FileName in~ (
+        "powershell.exe",
+        "certutil.exe",
+        "mshta.exe",
+        "rundll32.exe",
+        "regsvr32.exe"
+    )
+    | project
+        DeviceId,
+        DeviceName,
+        ProcessId,
+        ProcessCreationTime = Timestamp,
+        FileName,
+        ProcessCommandLine,
+        AccountName;
+
+DeviceNetworkEvents
+| where Timestamp > ago(24h)
+| join kind=inner SuspiciousProcesses
+    on DeviceId, ProcessId
+| where Timestamp between (
+    ProcessCreationTime .. ProcessCreationTime + 30m
+)
+| project
+    Timestamp,
+    DeviceName,
+    AccountName,
+    FileName,
+    ProcessCommandLine,
+    RemoteIP,
+    RemotePort,
+    RemoteUrl,
+    Protocol
+| order by Timestamp desc
+```
+
+**Investigation purpose:**
+
+Identify network connections associated with processes executing commonly abused utilities.
+
+**Technical limitation:** This is an initial hunting query. PID reuse and process lifecycle differences can cause incorrect matches. Where available, strengthen correlation using process creation timestamps and unique process identifiers.
+
+### 12.4 Splunk: LOLBin Process Execution
+
+Assumed data source:
+
+`XmlWinEventLog:Microsoft-Windows-Sysmon/Operational`
+
+```spl
+index=windows
+sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
+EventCode=1
+Image IN (
+    "*\\powershell.exe",
+    "*\\cmd.exe",
+    "*\\certutil.exe",
+    "*\\mshta.exe",
+    "*\\rundll32.exe",
+    "*\\regsvr32.exe",
+    "*\\wmic.exe",
+    "*\\wscript.exe",
+    "*\\cscript.exe"
+)
+| table _time Computer User Image
+    ParentImage CommandLine
+    ProcessGuid ParentProcessGuid Hashes
+| sort - _time
+```
+
+**Investigation purpose:**
+
+Identify LOLBin execution and inspect process ancestry, command lines and file hashes.
+
+### 12.5 Splunk: Scheduled Task Creation and Modification
+
+```spl
+index=windows
+EventCode IN (4698,4702)
+| table _time Computer SubjectUserName
+    TaskName TaskContent
+| sort - _time
+```
+
+**Investigation purpose:**
+
+Identify newly created or modified scheduled tasks and inspect their execution configuration.
+
+### 12.6 Splunk: New Service Installation
+
+```spl
+index=windows
+(EventCode=7045 OR EventCode=4697)
+| table _time Computer
+    ServiceName ImagePath
+    ServiceFileName SubjectUserName
+| sort - _time
+```
+
+**Investigation purpose:**
+
+Investigate unexpected Windows service installation.
+
+Field names depend on the Windows event extraction and normalization configuration. Validate the actual field names in your environment.
+
+---
+
+## 13. Phase 9: Timeline Reconstruction
+
+An investigation must establish the sequence of events across the endpoint, identity infrastructure and network.
+
+### Example hypothetical timeline
+
+| Time (IST) | Activity | Evidence |
+|---|---|---|
+| 09:12 | Unexpected Office process activity | EDR |
+| 09:13 | PowerShell process created | Sysmon 1, Security 4688 |
+| 09:14 | Suspicious script activity | PowerShell 4104 |
+| 09:15 | File creation | Sysmon 11 |
+| 09:17 | Unusual DNS query | Sysmon 22 |
+| 09:18 | Outbound connection | Sysmon 3, firewall |
+| 09:23 | Persistence-related modification | Sysmon 12–14 |
+| 09:31 | Suspicious process access | Sysmon 10, EDR |
+| 09:38 | Authentication to another endpoint | Security 4624 |
+| 09:42 | Unexpected remote execution | EDR, Sysmon 1 |
+
+These are illustrative events, not confirmed observations from an actual attack.
+
+### Timeline correlation fields
+
+Collect the following fields wherever available:
+
+- Timestamp.
+- Hostname.
+- Device ID.
+- Username.
+- User SID.
+- Logon ID.
+- Process ID.
+- Process GUID.
+- Parent Process ID.
+- Parent Process GUID.
+- Executable path.
+- Command-line arguments.
+- SHA256.
+- Source IP.
+- Destination IP.
+- Destination port.
+- Event ID.
+- Event Record ID.
+
+### Time normalization
+
+Normalize timestamps to UTC for cross-system correlation.
+
+Preserve the original timestamp and timezone from every source. Sysmon records timestamps in UTC, while other log sources may use different timezone conventions.
+
+---
+
+## 14. Phase 10: Scope and Impact Assessment
+
+Once suspicious activity is established, expand the investigation beyond the original endpoint.
+
+### Enterprise investigation matrix
+
+| Investigation area | Questions |
+|---|---|
+| Initial endpoint | What was executed? |
+| User account | Was the account compromised? |
+| Privilege escalation | Were privileges elevated? |
+| Other endpoints | Were additional devices affected? |
+| Critical servers | Were servers accessed? |
+| Active Directory | Were accounts or groups modified? |
+| Persistence | Does unauthorized execution remain possible? |
+| Credential access | Was authentication material exposed? |
+| Network | Was unauthorized communication established? |
+| Data access | Were sensitive files or databases accessed? |
+| Business impact | Were services affected? |
+
+### Enterprise-wide threat hunting
+
+Search across endpoints for:
+
+- Identical command-line patterns.
+- Identical file hashes.
+- Unusual process relationships.
+- Suspicious scheduled task names.
+- Unexpected services.
+- Unusual user accounts.
+- Common external destinations.
+- Similar authentication patterns.
+- Repeated file creation paths.
+
+### Recommended tools
+
+| Tool | Purpose |
+|---|---|
+| Microsoft Defender Advanced Hunting | Enterprise endpoint hunting |
+| CrowdStrike Falcon | Endpoint investigation |
+| Microsoft Sentinel | Cross-source SIEM correlation |
+| Splunk Enterprise Security | Security event analysis |
+| Velociraptor | Enterprise forensic collection |
+| KAPE | Windows forensic artifact collection |
+| Chainsaw | Windows event log threat hunting |
+| Hayabusa | Windows event timeline analysis |
+
+---
+
+## 15. Phase 11: Incident Containment and Response
+
+Once malicious activity is sufficiently established, coordinate response with the incident response team.
+
+| Priority | Response action | Objective |
+|---|---|---|
+| Critical | Isolate confirmed compromised endpoints | Stop further unauthorized communication |
+| Critical | Restrict compromised accounts | Prevent unauthorized authentication |
+| High | Revoke active sessions | Reduce account takeover risk |
+| High | Reset exposed credentials | Protect authentication material |
+| High | Block confirmed malicious infrastructure | Restrict external communication |
+| High | Investigate persistence mechanisms | Prevent recurring execution |
+| High | Hunt across other endpoints | Establish incident scope |
+| Medium | Restore affected systems | Recover infrastructure |
+| Medium | Validate security controls | Prevent recurrence |
+
+### Evidence preservation checklist
+
+- [ ] Export relevant Windows event logs.
+- [ ] Preserve EDR alerts and investigation records.
+- [ ] Collect process execution telemetry.
+- [ ] Preserve suspicious file hashes.
+- [ ] Collect relevant scheduled task information.
+- [ ] Preserve service configurations.
+- [ ] Export relevant registry evidence.
+- [ ] Preserve WMI subscription information.
+- [ ] Collect DNS and firewall records.
+- [ ] Document account and privilege changes.
+- [ ] Record containment actions and timestamps.
+- [ ] Maintain chain-of-custody documentation where required.
+
+**Important:** Do not blindly delete suspicious files, services or scheduled tasks before preserving relevant evidence.
+
+---
+
+## 16. Phase 12: Root Cause Analysis
+
+Containment does not mean the incident is fully understood.
+
+The SOC must determine why the activity succeeded, why detection was delayed and what security improvements are necessary.
+
+### Root cause assessment
+
+| Area | Investigation questions |
+|---|---|
+| Initial access | How did the attacker obtain access? |
+| Endpoint protection | Was prevention enabled and effective? |
+| PowerShell security | Were script logging and execution controls configured? |
+| Application control | Were unauthorized execution paths restricted? |
+| Identity security | Were excessive privileges involved? |
+| Persistence | Why was unauthorized persistence not detected? |
+| SIEM | Were relevant events collected and correlated? |
+| Network monitoring | Was outbound communication sufficiently monitored? |
+| Vulnerability management | Was an exploitable weakness left unaddressed? |
+| SOC operations | Was an alert missed, misclassified or insufficiently escalated? |
+
+### Recommended security improvements
+
+1. Enable PowerShell Script Block Logging.
+2. Configure appropriate PowerShell Module Logging.
+3. Deploy and maintain properly tuned Sysmon configurations.
+4. Implement Windows App Control for Business where appropriate.
+5. Apply Microsoft Defender Attack Surface Reduction rules.
+6. Enforce least privilege.
+7. Monitor privileged account activity.
+8. Improve LOLBin behavioural detection.
+9. Monitor scheduled task, service and WMI persistence.
+10. Correlate endpoint, identity and network telemetry.
+11. Implement detection engineering and regular validation.
+12. Conduct controlled attack simulations.
+
+---
+
+## 17. MITRE ATT&CK Mapping
+
+The following techniques provide a framework for classifying observed activity.
+
+| Behaviour | MITRE ATT&CK ID |
+|---|---|
+| PowerShell | T1059.001 |
+| Windows Command Shell | T1059.003 |
+| Windows Management Instrumentation | T1047 |
+| Rundll32 | T1218.011 |
+| Regsvr32 | T1218.010 |
+| Mshta | T1218.005 |
+| Scheduled Task | T1053.005 |
+| Registry Run Keys | T1547.001 |
+| Windows Service | T1543.003 |
+| WMI Event Subscription | T1546.003 |
+| LSASS Memory | T1003.001 |
+| Remote Services | T1021 |
+
+Reference:
+
+https://attack.mitre.org/
+
+Technique mapping should reflect evidence actually observed during the investigation. Do not mark a technique as confirmed merely because it was considered during threat hunting.
+
+---
+
+## 18. Final SOC Investigation Report Structure
+
+A professional incident investigation report should include:
+
+1. Executive Summary.
+2. Incident Classification.
+3. Incident Severity.
+4. Initial Detection Source.
+5. Affected Endpoints.
+6. Affected User Accounts.
+7. Process Execution Analysis.
+8. PowerShell Investigation.
+9. LOLBin Analysis.
+10. Windows Event Log Evidence.
+11. Persistence Investigation.
+12. Credential Access Investigation.
+13. Lateral Movement Assessment.
+14. Network Communication Analysis.
+15. Scope and Impact Assessment.
+16. Timeline Reconstruction.
+17. MITRE ATT&CK Mapping.
+18. Indicators of Compromise.
+19. Root Cause Analysis.
+20. Containment and Eradication.
+21. Recovery and Validation.
+22. Corrective and Preventive Actions.
+
+### Example executive conclusion
+
+The investigation identified suspicious execution of legitimate Windows utilities that required behavioural analysis rather than traditional malware-signature detection.
+
+Process ancestry, PowerShell telemetry, Windows event logs, endpoint activity and network evidence were correlated to assess the execution chain and potential impact.
+
+The investigation determined the affected systems, reviewed persistence mechanisms, assessed credential exposure and examined potential lateral movement.
+
+Based on the evidence, containment and remediation actions were prioritized, and additional detection controls were recommended to reduce the likelihood of similar activity.
+
+The final incident classification and impact must be based on verified evidence, not assumptions.
+
+---
+
+## 19. Detection Engineering: Moving Beyond Executable-Based Detection
+
+One of the most important lessons from LOLBin investigations is that executable-based detection alone is insufficient.
+
+A detection strategy should consider:
+
+| Detection dimension | Example |
+|---|---|
+| Process identity | Which executable ran? |
+| Process ancestry | Which process launched it? |
+| Command-line context | What arguments were supplied? |
+| User identity | Which account initiated execution? |
+| Host context | Is this behaviour expected on this endpoint? |
+| Network behaviour | Did the process establish unusual communication? |
+| File activity | Were unexpected files created? |
+| Persistence | Were startup or execution mechanisms modified? |
+| Authentication | Did unusual logons follow? |
+| Behaviour correlation | Do multiple events indicate an attack chain? |
+
+### Recommended detection strategy
+
+- Establish normal administrative behaviour.
+- Baseline legitimate PowerShell usage.
+- Monitor unusual parent-child relationships.
+- Correlate process creation with network activity.
+- Monitor unexpected scheduled task and service creation.
+- Identify suspicious WMI subscriptions.
+- Monitor access to sensitive processes.
+- Correlate authentication across endpoints.
+- Validate detections against controlled attack simulations.
+- Continuously review false positives and detection gaps.
+
+**The goal is not to block every administrative utility. The goal is to identify when legitimate capabilities are being used outside their expected context.**
+
+---
+
+## 20. Key Investigation Takeaways
+
+1. A legitimate executable does not guarantee legitimate activity.
+2. A valid digital signature does not establish that an execution is authorized.
+3. An EDR agent reporting healthy status does not guarantee endpoint security.
+4. Process ancestry is critical for identifying suspicious execution chains.
+5. PowerShell Script Block Logging provides valuable investigation evidence when enabled.
+6. Sysmon helps establish process, network, file and registry activity.
+7. Persistence investigation must cover scheduled tasks, services, registry and WMI.
+8. Credential access requires correlation with subsequent authentication activity.
+9. Lateral movement investigation must extend beyond the initially affected endpoint.
+10. SIEM correlation is essential for reconstructing multi-stage activity.
+11. Evidence preservation must precede destructive remediation.
+12. Detection engineering should focus on behaviour, context and relationships rather than executable names alone.
+
+---
+
+## 21. References and Further Reading
+
+### Microsoft Documentation
+
+- Sysmon: https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon
+- Microsoft Sysinternals: https://learn.microsoft.com/en-us/sysinternals/
+- PowerShell Logging: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_logging
+- Windows Security Auditing: https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/basic-audit-logon-events
+- Microsoft Defender Advanced Hunting: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-overview
+- Windows Event Forwarding: https://learn.microsoft.com/en-us/windows/security/operating-system-security/device-management/use-windows-event-forwarding-to-assist-in-intrusion-detection
+
+### MITRE ATT&CK
+
+- Enterprise ATT&CK: https://attack.mitre.org/
+- Living off the Land: https://attack.mitre.org/techniques/T1218/
+- PowerShell: https://attack.mitre.org/techniques/T1059/001/
+- WMI: https://attack.mitre.org/techniques/T1047/
+- Scheduled Task: https://attack.mitre.org/techniques/T1053/005/
+
+### Forensic and Threat Hunting Tools
+
+- Velociraptor: https://docs.velociraptor.app/
+- KAPE: https://www.kroll.com/en/services/cyber-risk/incident-response-litigation-support/kroll-artifact-parser-extractor-kape
+- Sigma: https://github.com/SigmaHQ/sigma
+- Chainsaw: https://github.com/WithSecureLabs/chainsaw
+- Hayabusa: https://github.com/Yamato-Security/hayabusa
+- Eric Zimmerman's Tools: https://ericzimmerman.github.io/
+
+---
+
+## Disclaimer
+
+This repository is intended for cybersecurity education, authorized threat hunting, defensive security operations and incident response.
+
+All investigation scenarios and timelines are illustrative. Event availability depends on Windows version, audit policy, Sysmon configuration, EDR capabilities and SIEM data ingestion.
+
+Commands and queries should be validated in a controlled lab or authorized enterprise environment before operational deployment.
+
+---
+
+## Final Thoughts
+
+Traditional malware detection focuses heavily on identifying known malicious files and signatures. Living-off-the-Land attacks demonstrate why that approach cannot stand alone.
+
+Attackers can abuse trusted system utilities, legitimate accounts and normal administrative functionality to perform unauthorized activities.
+
+For SOC analysts, the challenge is to understand the relationships between processes, users, endpoints, authentication events, persistence mechanisms and network communication.
+
+**A suspicious executable is an indicator. A correlated sequence of suspicious behaviours is an investigation.**
+
+The objective of effective threat hunting is not simply to find malware. It is to understand what happened, how it happened, what was affected and how to prevent it from happening again.
+
+---
+
+**Author's focus:** Security Operations | Threat Detection | Incident Response | SIEM | EDR | Threat Hunting | Windows Security
